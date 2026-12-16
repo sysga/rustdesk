@@ -2,6 +2,12 @@ name: Flutter Tag Build
 
 on:
   workflow_dispatch:
+    inputs:
+      perfil:
+        description: 'Perfil do cliente'
+        type: choice
+        options: [tecnico, cliente]
+        default: tecnico
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
@@ -11,9 +17,14 @@ on:
 
 jobs:
   run-flutter-tag-build:
+    # SYSGA: em fork o GITHUB_TOKEN e somente leitura por padrao; publicar release pede escrita.
+    permissions:
+      contents: write
     uses: ./.github/workflows/flutter-build.yml
     secrets: inherit
     with:
       upload-artifact: true
-      upload-tag: ${{ github.ref_name }}
+      # SYSGA: tag POR PERFIL, senao o build seguinte sobrescreve o .exe do anterior
+      upload-tag: ${{ github.ref_name }}-${{ inputs.perfil || 'tecnico' }}
+      sysga-perfil: ${{ inputs.perfil || 'tecnico' }}
       publish-update-metadata: ${{ github.repository == 'rustdesk/rustdesk' }}

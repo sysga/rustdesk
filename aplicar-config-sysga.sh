@@ -1,0 +1,261 @@
+#!/usr/bin/env bash
+# Aplica a configuracao SYSGA no fonte do cliente RustDesk.
+# Rodar DENTRO do clone do fork (git bash no Windows ou bash no Linux):
+#     bash aplicar-config-sysga.sh
+#
+# Clone obrigatoriamente com submodulos:
+#     git clone --recurse-submodules https://github.com/<SUA-CONTA>/rustdesk.git
+#
+# Cada troca exige que a ancora apareca EXATAMENTE uma vez; aborta se nao.
+set -euo pipefail
+
+# Valores vindos do ambiente (Secrets do GitHub) — assim o repositorio pode ser
+# PUBLICO sem conter nenhum dado da SYSGA. Se nao vierem, o script aborta.
+HOST="${SYSGA_RD_HOST:-}"
+KEY="${SYSGA_RD_KEY:-}"
+PORT_ID="${SYSGA_RD_PORT_ID:-}"
+PORT_RELAY="${SYSGA_RD_PORT_RELAY:-}"
+API="${SYSGA_RD_API:-}"
+PERFIL="${SYSGA_RD_PERFIL:-tecnico}"   # cliente | tecnico
+
+faltando=""
+for v in SYSGA_RD_HOST SYSGA_RD_KEY SYSGA_RD_PORT_ID SYSGA_RD_PORT_RELAY SYSGA_RD_API; do
+  [ -z "${!v:-}" ] && faltando="$faltando $v"
+done
+if [ -n "$faltando" ]; then
+  echo "ABORTADO: variaveis ausentes:$faltando"
+  echo
+  echo "No CI, defina os Secrets do repositorio e passe-os no passo do workflow."
+  echo "Localmente, exporte antes de rodar, por exemplo:"
+  echo "  export SYSGA_RD_HOST=remoto.sysga.com.br"
+  echo "  export SYSGA_RD_PORT_ID=31116"
+  echo "  export SYSGA_RD_PORT_RELAY=31117"
+  echo "  export SYSGA_RD_API=https://remoto.sysga.com.br"
+  echo "  export SYSGA_RD_KEY=<chave publica do servidor>"
+  exit 2
+fi
+
+echo "=== configuracao recebida ==="
+echo "  host       : $HOST"
+echo "  portas     : $PORT_ID / $PORT_RELAY"
+echo "  api        : $API"
+echo "  chave      : ${KEY:0:8}... (${#KEY} chars)"
+echo "  PERFIL     : $PERFIL"
+case "$PERFIL" in cliente|tecnico) ;; *) echo "ABORTADO: perfil invalido '$PERFIL' (use cliente ou tecnico)"; exit 2;; esac
+
+CFG="libs/hbb_common/src/config.rs"
+COMMON="src/common.rs"
+
+[ -f "$CFG" ]    || { echo "ERRO: $CFG nao existe. O submodulo foi clonado? (--recurse-submodules)"; exit 1; }
+[ -f "$COMMON" ] || { echo "ERRO: $COMMON nao existe. Voce esta na raiz do clone?"; exit 1; }
+
+trocar() {  # arquivo, velho, novo, rotulo
+  local f="$1" velho="$2" novo="$3" rot="$4"
+  local n
+  n=$(grep -cF "$velho" "$f" || true)
+  if [ "$n" != "1" ]; then
+    echo "ABORTADO [$rot]: ancora aparece $n vez(es) em $f"
+    echo "  procurado: $velho"
+    exit 1
+  fi
+  python3 - "$f" "$velho" "$novo" <<'PY'
+import sys
+f,velho,novo=sys.argv[1],sys.argv[2],sys.argv[3]
+s=open(f,encoding="utf-8").read()
+open(f,"w",encoding="utf-8").write(s.replace(velho,novo,1))
+PY
+  echo "  ok  $rot"
+}
+
+echo "=== libs/hbb_common/src/config.rs ==="
+trocar "$CFG" \
+  'pub const RENDEZVOUS_SERVERS: &[&str] = &["rs-ny.rustdesk.com"];' \
+  "pub const RENDEZVOUS_SERVERS: &[&str] = &[\"$HOST\"];" \
+  "servidor de rendezvous"
+
+trocar "$CFG" \
+  'pub const RS_PUB_KEY: &str = "OeVuKk5nlHiXp+APNn0Y3pC1Iwpwn44JGqrQCsWqmBw=";' \
+  "pub const RS_PUB_KEY: &str = \"$KEY\";" \
+  "chave publica do servidor"
+
+trocar "$CFG" \
+  'pub const RENDEZVOUS_PORT: i32 = 21116;' \
+  "pub const RENDEZVOUS_PORT: i32 = $PORT_ID;" \
+  "porta do hbbs"
+
+trocar "$CFG" \
+  'pub const RELAY_PORT: i32 = 21117;' \
+  "pub const RELAY_PORT: i32 = $PORT_RELAY;" \
+  "porta do hbbr"
+
+echo "=== src/common.rs ==="
+trocar "$COMMON" \
+  '    "https://admin.rustdesk.com".to_owned()' \
+  "    \"$API\".to_owned()" \
+  "api-server padrao"
+
+# --- OVERWRITE_SETTINGS: FORCA a configuracao sobre qualquer config salva ---
+# Sem isto, as constantes trocadas acima sao apenas PADRAO: uma maquina que ja
+# teve RustDesk tem config em %APPDATA% que vence o padrao. O caminho oficial
+# (read_custom_client) exige blob ASSINADO pela RustDesk -- por isso o gerador
+# de cliente e exclusivo do Pro. Em fork, preenchemos a tabela direto no init.
+if grep -q "SYSGA_FORCA_CONFIG" "$COMMON"; then
+  echo "  --  OVERWRITE_SETTINGS ja aplicado"
+else
+  python3 - "$COMMON" "$HOST" "$PORT_ID" "$PORT_RELAY" "$KEY" "$API" <<'PYEOF'
+import sys
+arq, host, pid, prelay, key, api = sys.argv[1:7]
+s = open(arq, encoding="utf-8").read()
+anc = "pub fn global_init() -> bool {\n"
+if s.count(anc) != 1:
+    sys.exit("ABORTADO: global_init com %d ocorrencias" % s.count(anc))
+bloco = (
+    '    // SYSGA_FORCA_CONFIG: impoe o servidor da SYSGA sobre qualquer config\n'
+    '    // existente em %%APPDATA%%, e trava os campos na tela de Rede.\n'
+    '    {\n'
+    '        let mut o = config::OVERWRITE_SETTINGS.write().unwrap();\n'
+    '        o.insert("custom-rendezvous-server".to_owned(), "%s:%s".to_owned());\n'
+    '        o.insert("relay-server".to_owned(), "%s:%s".to_owned());\n'
+    '        o.insert("key".to_owned(), "%s".to_owned());\n'
+    '        o.insert("api-server".to_owned(), "%s".to_owned());\n'
+    '    }\n'
+) % (host, pid, host, prelay, key, api)
+open(arq, "w", encoding="utf-8").write(s.replace(anc, anc + bloco, 1))
+print("  ok  OVERWRITE_SETTINGS injetado em global_init")
+PYEOF
+fi
+
+# --- HARD_SETTINGS: travas do perfil (QuickSupport para o cliente) ---
+if grep -q "SYSGA_TRAVAS" "$COMMON"; then
+  echo "  --  HARD_SETTINGS ja aplicado"
+else
+  python3 - "$COMMON" "$PERFIL" <<'PYEOF2'
+import sys
+arq, perfil = sys.argv[1], sys.argv[2]
+s = open(arq, encoding="utf-8").read()
+anc = "    // SYSGA_FORCA_CONFIG"
+if s.count(anc) != 1:
+    sys.exit("ABORTADO: marcador SYSGA_FORCA_CONFIG nao encontrado")
+
+if perfil == "cliente":
+    # QuickSupport: so RECEBE suporte. Sem instalar, sem conectar, sem conta,
+    # sem catalogo, sem configuracoes.
+    travas = [("conn-type", "incoming"), ("disable-settings", "Y"),
+              ("disable-ab", "Y"), ("disable-account", "Y"),
+              ("disable-installation", "Y")]
+else:
+    travas = []   # tecnico: instala, faz login, conecta
+
+linhas = ['    // SYSGA_TRAVAS (perfil: %s)\n' % perfil]
+if travas:
+    linhas.append('    {\n')
+    linhas.append('        let mut h = config::HARD_SETTINGS.write().unwrap();\n')
+    for k, v in travas:
+        linhas.append('        h.insert("%s".to_owned(), "%s".to_owned());\n' % (k, v))
+    linhas.append('    }\n')
+if perfil == "tecnico":
+    # Esconde "Servidor ID/Relay" em Configuracoes > Rede. A tela le por
+    # get_builtin_option, entao tem de ser BUILTIN_SETTINGS (nao HARD/OVERWRITE).
+    linhas.append('    // SYSGA_ESCONDE_SERVIDOR\n')
+    linhas.append('    config::BUILTIN_SETTINGS.write().unwrap().insert("hide-server-settings".to_owned(), "Y".to_owned());\n')
+open(arq, "w", encoding="utf-8").write(s.replace(anc, "".join(linhas) + anc, 1))
+print("  ok  tela Servidor ID/Relay: %s" % ("escondida" if perfil == "tecnico" else "configuracoes ja desativadas"))
+print("  ok  HARD_SETTINGS do perfil '%s': %d trava(s)" % (perfil, len(travas)))
+PYEOF2
+fi
+
+# --- SYSGA_RODAPE: "Desenvolvido por RustDesk" -> "Suporte SYSGA" ---
+# E marca, nao aviso legal: copyright e licenca seguem na tela Sobre (exigencia AGPL).
+# Texto literal, nao traduzido, para valer em qualquer idioma do cliente.
+echo
+echo "=== rodape do aplicativo ==="
+python3 - <<'PYEOF_RD'
+import sys, pathlib
+p = pathlib.Path("flutter/lib/common.dart")
+if not p.exists(): sys.exit("ABORTADO: common.dart nao existe")
+s = p.read_text(encoding="utf-8")
+trocas = [
+    ("launchUrl(Uri.parse('https://rustdesk.com'))", "launchUrl(Uri.parse('https://sysga.com.br'))", "link do rodape"),
+    ('translate("powered_by_me")', "'Suporte SYSGA'", "texto do rodape"),
+]
+feito = 0
+for velho, novo, rotulo in trocas:
+    if novo in s:
+        print("  --  %s ja aplicado" % rotulo); continue
+    n = s.count(velho)
+    if n != 1:
+        sys.exit("ABORTADO: '%s' com %d ocorrencias (esperado 1)" % (rotulo, n))
+    s = s.replace(velho, novo, 1); feito += 1
+if feito:
+    p.write_text(s, encoding="utf-8")
+    c = p.read_text(encoding="utf-8")
+    if "'Suporte SYSGA'" not in c or "sysga.com.br" not in c:
+        sys.exit("ABORTADO: gravou mas nao conferiu")
+    if 'translate("powered_by_me")' in c:
+        sys.exit("ABORTADO: o texto antigo continua la")
+    print("  ok  rodape -> 'Suporte SYSGA' (link sysga.com.br)")
+PYEOF_RD
+
+# --- SYSGA_IDENTIDADE: nome proprio do app, para CONVIVER com o RustDesk antigo ---
+# Governa: pasta de config (e portanto o ID), pipe de IPC, nome do servico,
+# caminho de instalacao, chave do registro, nome do exe e o UpgradeCode do MSI.
+APP_NAME="${SYSGA_APP_NAME:-SysgaSuporte}"
+echo
+echo "=== identidade do aplicativo ==="
+python3 - "$APP_NAME" <<'PYEOF_ID'
+import sys, pathlib
+nome = sys.argv[1]
+alvos = [
+    ("libs/hbb_common/src/config.rs",
+     'RwLock::new("RustDesk".to_owned())',
+     'RwLock::new("%s".to_owned())' % nome,
+     "APP_NAME (config, pipe, servico, registro)"),
+    ("flutter/windows/CMakeLists.txt",
+     'set(BINARY_NAME "rustdesk")',
+     'set(BINARY_NAME "%s")' % nome,
+     "nome do executavel"),
+    ("flutter/windows/runner/main.cpp",
+     'std::wstring app_name = L"RustDesk";',
+     'std::wstring app_name = L"%s";' % nome,
+     "mutex da janela"),
+]
+falhou = False
+for arq, velho, novo, desc in alvos:
+    p = pathlib.Path(arq)
+    if not p.exists():
+        print("  !! ARQUIVO AUSENTE: %s" % arq); falhou = True; continue
+    t = p.read_text(encoding="utf-8")
+    if novo in t:
+        print("  ok  %-42s (ja aplicado)" % desc); continue
+    if velho not in t:
+        print("  !! TRECHO NAO ENCONTRADO em %s -> %s" % (arq, velho)); falhou = True; continue
+    p.write_text(t.replace(velho, novo, 1), encoding="utf-8")
+    if novo not in p.read_text(encoding="utf-8"):
+        print("  !! GRAVOU MAS NAO CONFERIU: %s" % arq); falhou = True; continue
+    print("  ok  %-42s -> %s" % (desc, nome))
+if falhou:
+    sys.exit(1)
+print("  ok  identidade aplicada: %s" % nome)
+PYEOF_ID
+
+# --- SYSGA_FORCA_RECOMPILA: o cache do Rust restaura target/ e o cargo pode
+# considerar o hbb_common "fresco", ignorando o patch. Forcar a recompilacao.
+echo
+echo "=== forcando recompilacao dos crates patcheados ==="
+touch libs/hbb_common/src/config.rs src/common.rs 2>/dev/null || true
+if command -v cargo >/dev/null 2>&1; then
+  cargo clean -p hbb_common 2>&1 | tail -2 | sed 's/^/  /' || true
+  echo "  ok  cargo clean -p hbb_common"
+else
+  echo "  !! cargo indisponivel neste ponto (patch roda antes do toolchain?)"
+fi
+
+echo
+echo "=== conferencia final ==="
+grep -nE "RENDEZVOUS_SERVERS|RS_PUB_KEY|RENDEZVOUS_PORT:|RELAY_PORT:" "$CFG" | sed 's/^/  /'
+grep -n "to_owned()" "$COMMON" | grep -i "sysga\|rustdesk.com" | sed 's/^/  /'
+echo
+echo "=== sobrou referencia ao servidor publico do RustDesk? ==="
+grep -nE 'rs-(ny|sg|cn)\.rustdesk\.com|admin\.rustdesk\.com' "$CFG" "$COMMON" | sed 's/^/  /' || echo "  nenhuma"
+echo
+echo "PRONTO. Revise com:  git diff  (e  git -C libs/hbb_common diff)"
