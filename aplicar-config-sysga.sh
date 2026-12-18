@@ -174,9 +174,18 @@ import sys, pathlib
 p = pathlib.Path("flutter/lib/common.dart")
 if not p.exists(): sys.exit("ABORTADO: common.dart nao existe")
 s = p.read_text(encoding="utf-8")
+# SYSGA 18/12/2026: versao visivel no rodape (tecnico e cliente), lida do Cargo.toml.
+import re
+m = re.search(r'^version = "([0-9]+\.[0-9]+\.[0-9]+)"', pathlib.Path("Cargo.toml").read_text(encoding="utf-8"), re.M)
+if not m: sys.exit("ABORTADO: versao nao encontrada no Cargo.toml")
+versao = m.group(1)
+texto = "'Suporte SYSGA \u00b7 vers\u00e3o %s'" % versao
 trocas = [
     ("launchUrl(Uri.parse('https://rustdesk.com'))", "launchUrl(Uri.parse('https://sysga.com.br'))", "link do rodape"),
-    ('translate("powered_by_me")', "'Suporte SYSGA'", "texto do rodape"),
+    ('translate("powered_by_me")', texto, "texto do rodape"),
+    ("fontSize: 9, decoration: TextDecoration.underline", "fontSize: 11, decoration: TextDecoration.underline", "tamanho do rodape"),
+    ("      child: Opacity(\n          opacity: 0.5,\n          child: Text(\n            " + texto,
+     "      child: Opacity(\n          opacity: 0.85,\n          child: Text(\n            " + texto, "contraste do rodape"),
 ]
 feito = 0
 for velho, novo, rotulo in trocas:
@@ -189,11 +198,11 @@ for velho, novo, rotulo in trocas:
 if feito:
     p.write_text(s, encoding="utf-8")
     c = p.read_text(encoding="utf-8")
-    if "'Suporte SYSGA'" not in c or "sysga.com.br" not in c:
+    if texto not in c or "sysga.com.br" not in c or "fontSize: 11, decoration" not in c or "opacity: 0.85," not in c:
         sys.exit("ABORTADO: gravou mas nao conferiu")
     if 'translate("powered_by_me")' in c:
         sys.exit("ABORTADO: o texto antigo continua la")
-    print("  ok  rodape -> 'Suporte SYSGA' (link sysga.com.br)")
+    print("  ok  rodape -> %s (link sysga.com.br, fonte 11, opacidade 0.85)" % texto)
 PYEOF_RD
 
 # --- SYSGA_IDENTIDADE: nome proprio do app, para CONVIVER com o RustDesk antigo ---
