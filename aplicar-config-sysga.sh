@@ -256,6 +256,104 @@ if falhou:
 print("  ok  identidade aplicada: %s" % nome)
 PYEOF_ID
 
+# --- SYSGA_AVISO_VERSAO: aviso de nova versao SYSGA (SO perfil tecnico) ---
+# O app (nome != "RustDesk") nao consulta o RustDesk oficial. Aqui ele passa a
+# consultar https://remoto.sysga.com.br/sysga-versao.json ({"tecnico":"X.Y.Z"}).
+# O servidor informa SO o numero (validado X.Y.Z); o endereco de download e FIXO
+# no codigo (github.com/sysga/rustdesk/releases/tag/sysga-X.Y.Z-tecnico).
+# Sem download nem instalacao automatica: o botao so abre a pagina.
+echo
+echo "=== aviso de nova versao SYSGA ==="
+if [ "$PERFIL" != "tecnico" ]; then
+  echo "  --  perfil '$PERFIL': aviso de versao NAO incluido"
+else
+python3 - <<'PYEOF_AV'
+import sys, re, pathlib
+m = re.search(r'^version = "([0-9]+\.[0-9]+\.[0-9]+)"', pathlib.Path("Cargo.toml").read_text(encoding="utf-8"), re.M)
+if not m: sys.exit("ABORTADO: versao nao encontrada no Cargo.toml")
+versao = m.group(1)
+
+c = pathlib.Path("flutter/lib/common.dart")
+h = pathlib.Path("flutter/lib/desktop/pages/desktop_home_page.dart")
+cs = c.read_text(encoding="utf-8"); hs = h.read_text(encoding="utf-8")
+if "SYSGA_AVISO_VERSAO" in cs or "SYSGA_AVISO_VERSAO" in hs:
+    print("  --  aviso de versao ja aplicado"); sys.exit(0)
+
+def troca(s, velho, novo, rotulo):
+    n = s.count(velho)
+    if n != 1: sys.exit("ABORTADO: '%s' com %d ocorrencias (esperado 1)" % (rotulo, n))
+    return s.replace(velho, novo, 1)
+
+imp = "import 'package:flutter_hbb/utils/http_service.dart' as http;\n"
+cs = troca(cs, imp, imp + "import 'package:http/http.dart' as sysga_http; // SYSGA_AVISO_VERSAO\n", "import http")
+
+cs = troca(cs, "void checkUpdate() {\n  if (!isWeb) {\n",
+    "void checkUpdate() {\n  sysgaVerificarVersao(); // SYSGA_AVISO_VERSAO\n  if (!isWeb) {\n", "chamada em checkUpdate")
+
+funcao = '''
+// SYSGA_AVISO_VERSAO: o servidor SYSGA informa so o numero da versao atual do
+// SysgaTecnico; o endereco de download e fixo aqui. Nada e baixado sozinho.
+const String kSysgaVersaoAtual = '%s';
+const String kSysgaVersaoUrl = 'https://remoto.sysga.com.br/sysga-versao.json';
+const String kSysgaReleaseBase =
+    'https://github.com/sysga/rustdesk/releases/tag/sysga-';
+bool _sysgaVerificando = false;
+
+Future<void> sysgaVerificarVersao() async {
+  if (!isWindows || _sysgaVerificando) return;
+  _sysgaVerificando = true;
+  try {
+    final resp = await sysga_http
+        .get(Uri.parse(kSysgaVersaoUrl))
+        .timeout(const Duration(seconds: 15));
+    if (resp.statusCode != 200 || resp.bodyBytes.length > 4096) return;
+    final dados = jsonDecode(resp.body);
+    if (dados is! Map) return;
+    final v = dados['tecnico'];
+    if (v is! String ||
+        !RegExp(r'^[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}$').hasMatch(v)) {
+      return;
+    }
+    if (versionCmp(v, kSysgaVersaoAtual) > 0) {
+      stateGlobal.updateUrl.value = '$kSysgaReleaseBase$v-tecnico';
+    }
+  } catch (e) {
+    debugPrint('SYSGA aviso de versao: $e');
+  } finally {
+    _sysgaVerificando = false;
+  }
+}
+''' % versao
+cs = cs.rstrip("\n") + "\n" + funcao
+
+card = '''    // SYSGA_AVISO_VERSAO: card de nova versao SYSGA (link fixo do GitHub sysga/rustdesk)
+    if (bind.isCustomClient() &&
+        updateUrl.startsWith(kSysgaReleaseBase) &&
+        updateUrl.endsWith('-tecnico') &&
+        !isCardClosed) {
+      final novaVersao = updateUrl
+          .substring(kSysgaReleaseBase.length, updateUrl.length - '-tecnico'.length);
+      return buildInstallCard(
+          "Status",
+          "Nova versão SYSGA disponível ($novaVersao). Você está na versão $kSysgaVersaoAtual.",
+          "Baixar", () async {
+        await launchUrl(Uri.parse(updateUrl));
+      }, closeButton: true);
+    }
+'''
+ancora = "    if (!bind.isCustomClient() &&\n        updateUrl.isNotEmpty &&\n"
+hs = troca(hs, ancora, card + ancora, "card de atualizacao")
+
+c.write_text(cs, encoding="utf-8"); h.write_text(hs, encoding="utf-8")
+c2 = c.read_text(encoding="utf-8"); h2 = h.read_text(encoding="utf-8")
+for marca, txt in [("funcao", "Future<void> sysgaVerificarVersao()"), ("versao", "kSysgaVersaoAtual = '%s'" % versao),
+                   ("chamada", "sysgaVerificarVersao(); // SYSGA_AVISO_VERSAO"), ("import", "as sysga_http;")]:
+    if txt not in c2: sys.exit("ABORTADO: %s nao conferiu" % marca)
+if "updateUrl.startsWith(kSysgaReleaseBase)" not in h2: sys.exit("ABORTADO: card nao conferiu")
+print("  ok  aviso de versao SYSGA (versao do app %s; consulta remoto.sysga.com.br/sysga-versao.json)" % versao)
+PYEOF_AV
+fi
+
 # --- SYSGA_FORCA_RECOMPILA: o cache do Rust restaura target/ e o cargo pode
 # considerar o hbb_common "fresco", ignorando o patch. Forcar a recompilacao.
 echo
