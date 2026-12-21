@@ -256,6 +256,47 @@ if falhou:
 print("  ok  identidade aplicada: %s" % nome)
 PYEOF_ID
 
+# --- SYSGA_IDENTIDADE_MAC: nome e bundle proprios no Mac (SysgaTecnico.app) ---
+# Sem isso o app do Mac seria "RustDesk.app" com o bundle com.carriez.rustdesk e
+# SOBRESCREVERIA o RustDesk oficial em /Applications. Nao afeta o build do Windows.
+echo
+echo "=== identidade do aplicativo no Mac ==="
+python3 - "$APP_NAME" <<'PYEOF_MAC'
+import sys, pathlib
+nome = sys.argv[1]
+bundle = "com.sysga." + nome.lower()
+falhou = False
+def troca(arq, velho, novo, desc, todas=False):
+    global falhou
+    p = pathlib.Path(arq)
+    if not p.exists():
+        print("  !! ARQUIVO AUSENTE: %s" % arq); falhou = True; return
+    t = p.read_text(encoding="utf-8")
+    if velho not in t:
+        if novo in t:
+            print("  ok  %-42s (ja aplicado)" % desc); return
+        print("  !! TRECHO NAO ENCONTRADO em %s -> %s" % (arq, velho)); falhou = True; return
+    n = t.count(velho)
+    if n != 1 and not todas:
+        print("  !! TRECHO %dx (esperado 1) em %s" % (n, arq)); falhou = True; return
+    t = t.replace(velho, novo) if todas else t.replace(velho, novo, 1)
+    p.write_text(t, encoding="utf-8")
+    if velho in p.read_text(encoding="utf-8"):
+        print("  !! GRAVOU MAS NAO CONFERIU: %s" % arq); falhou = True; return
+    print("  ok  %-42s -> %s (%dx)" % (desc, novo.strip(), n))
+troca("flutter/macos/Runner/Configs/AppInfo.xcconfig",
+      "PRODUCT_NAME = RustDesk\n", "PRODUCT_NAME = %s\n" % nome, "nome do app (.app)")
+troca("flutter/macos/Runner.xcodeproj/project.pbxproj",
+      "PRODUCT_BUNDLE_IDENTIFIER = com.carriez.rustdesk;",
+      "PRODUCT_BUNDLE_IDENTIFIER = %s;" % bundle, "bundle id", todas=True)
+troca("build.py",
+      "Release/RustDesk.app/Contents/MacOS/'",
+      "Release/%s.app/Contents/MacOS/'" % nome, "build.py: copia do service")
+if falhou:
+    sys.exit(1)
+print("  ok  identidade Mac aplicada: %s.app (%s)" % (nome, bundle))
+PYEOF_MAC
+
 # --- SYSGA_AVISO_VERSAO: aviso de nova versao SYSGA (SO perfil tecnico) ---
 # O app (nome != "RustDesk") nao consulta o RustDesk oficial. Aqui ele passa a
 # consultar https://remoto.sysga.com.br/sysga-versao.json ({"tecnico":"X.Y.Z"}).

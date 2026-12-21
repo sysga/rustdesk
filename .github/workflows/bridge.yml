@@ -32,6 +32,14 @@ jobs:
               flutter-version: "3.22.3",
               artifact-name: "bridge-artifact",
             }
+          # SYSGA 21/12/2026: reativado para o SysgaTecnico no Mac (arm64 usa Flutter 3.44).
+          - {
+              target: x86_64-unknown-linux-gnu,
+              os: ubuntu-22.04,
+              extra-build-args: "",
+              flutter-version: "3.44.9",
+              artifact-name: "bridge-artifact-flutter-3.44",
+            }
     steps:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
