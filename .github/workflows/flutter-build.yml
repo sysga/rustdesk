@@ -156,7 +156,7 @@ jobs:
       use-cache: ${{ !inputs.upload-artifact }}
 
   build-RustDeskTempTopMostWindow:
-    if: ${{ inputs.sysga-plataforma != 'mac' }}
+    if: ${{ !startsWith(inputs.sysga-plataforma, 'mac') }}
     needs: [validate-update-metadata-keys]
     uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
     strategy:
@@ -176,7 +176,7 @@ jobs:
 
   build-for-windows-flutter:
     name: ${{ matrix.job.target }}
-    if: ${{ inputs.sysga-plataforma != 'mac' }}
+    if: ${{ !startsWith(inputs.sysga-plataforma, 'mac') }}
     needs: [build-RustDeskTempTopMostWindow, generate-bridge]
     runs-on: ${{ matrix.job.os }}
     strategy:
@@ -590,8 +590,10 @@ jobs:
   # conta de desenvolvedor). So no perfil tecnico: o cliente (cartorio) e Windows.
   build-for-macOS:
     name: ${{ matrix.job.target }}
-    if: ${{ inputs.sysga-perfil == 'tecnico' && inputs.sysga-plataforma == 'mac' }}
-    runs-on: ${{ matrix.job.os }}
+    if: ${{ inputs.sysga-perfil == 'tecnico' && (inputs.sysga-plataforma == 'mac' || inputs.sysga-plataforma == 'mac-local') }}
+    # SYSGA 22/12/2026: mac-local = Mac M1 da SYSGA como self-hosted runner (label sysga-mac),
+    # ligado so na hora de compilar; mac = runner gratis do GitHub (vivia sem vaga).
+    runs-on: ${{ inputs.sysga-plataforma == 'mac-local' && fromJSON('["self-hosted","macOS","ARM64","sysga-mac"]') || matrix.job.os }}
     needs: [generate-bridge]
     strategy:
       fail-fast: false
@@ -617,21 +619,26 @@ jobs:
 
       - name: Install build runtime
         run: |
-          brew install llvm create-dmg
+          # SYSGA: no Mac proprio (self-hosted) so instala o que faltar.
+          for f in llvm create-dmg; do brew list --versions "$f" >/dev/null 2>&1 || brew install "$f"; done
           if command -v pkg-config &>/dev/null; then
               echo "pkg-config is already installed"
           else
               brew install pkg-config
           fi
+          command -v pod >/dev/null 2>&1 || brew install cocoapods
+          pod --version
 
       - name: Install NASM
         run: |
           # NASM 2.16.x oficial (a 3.x do brew quebra aom e outras libs).
-          wget https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          # SYSGA: curl (Mac nao traz wget) e sem sudo (nao instala em /usr/local/bin do Mac proprio).
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o nasm-2.16.03-macosx.zip https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
           echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
-          unzip nasm-2.16.03-macosx.zip
-          sudo cp nasm-2.16.03/nasm /usr/local/bin/nasm
-          nasm --version
+          rm -rf nasm-2.16.03 && unzip -q -o nasm-2.16.03-macosx.zip
+          echo "$RUNNER_TEMP/nasm-2.16.03" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/nasm-2.16.03/nasm" --version
 
       - name: Install flutter
         uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
@@ -761,10 +768,16 @@ jobs:
         if: env.UPLOAD_ARTIFACT == 'true'
         shell: bash
         run: |
-          CREATE_DMG="$(command -v create-dmg)"
-          CREATE_DMG="$(readlink -f "$CREATE_DMG")"
-          sed -i -e 's/MAXIMUM_UNMOUNTING_ATTEMPTS=3/MAXIMUM_UNMOUNTING_ATTEMPTS=7/' "$CREATE_DMG"
-          create-dmg --volname "${SYSGA_APP_NAME}" --icon "${SYSGA_APP_NAME}.app" 200 190 --hide-extension "${SYSGA_APP_NAME}.app" --window-size 800 400 --app-drop-link 600 185 "${SYSGA_APP_NAME}-${VERSION}-mac-${{ matrix.job.arch }}.dmg" "./flutter/build/macos/Build/Products/Release/${SYSGA_APP_NAME}.app"
+          EXTRA=""
+          if [ "${{ inputs.sysga-plataforma }}" = "mac-local" ]; then
+            # Mac proprio: nao alterar o create-dmg instalado e nao pedir para controlar o Finder.
+            EXTRA="--skip-jenkins"
+          else
+            CREATE_DMG="$(command -v create-dmg)"
+            CREATE_DMG="$(readlink -f "$CREATE_DMG")"
+            sed -i -e 's/MAXIMUM_UNMOUNTING_ATTEMPTS=3/MAXIMUM_UNMOUNTING_ATTEMPTS=7/' "$CREATE_DMG"
+          fi
+          create-dmg $EXTRA --volname "${SYSGA_APP_NAME}" --icon "${SYSGA_APP_NAME}.app" 200 190 --hide-extension "${SYSGA_APP_NAME}.app" --window-size 800 400 --app-drop-link 600 185 "${SYSGA_APP_NAME}-${VERSION}-mac-${{ matrix.job.arch }}.dmg" "./flutter/build/macos/Build/Products/Release/${SYSGA_APP_NAME}.app"
           test -f "${SYSGA_APP_NAME}-${VERSION}-mac-${{ matrix.job.arch }}.dmg"
           shasum -a 256 "${SYSGA_APP_NAME}-${VERSION}-mac-${{ matrix.job.arch }}.dmg"
 

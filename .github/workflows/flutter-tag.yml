@@ -9,9 +9,9 @@ on:
         options: [tecnico, cliente]
         default: tecnico
       plataforma:
-        description: 'Plataforma (mac = so SysgaTecnico para Mac M1+)'
+        description: 'Plataforma (mac = Mac M1+ no GitHub; mac-local = Mac M1 da SYSGA, runner ligado)'
         type: choice
-        options: [windows, mac]
+        options: [windows, mac, mac-local]
         default: windows
   push:
     tags:
