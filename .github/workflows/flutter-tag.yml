@@ -8,6 +8,11 @@ on:
         type: choice
         options: [tecnico, cliente]
         default: tecnico
+      plataforma:
+        description: 'Plataforma (mac = so SysgaTecnico para Mac M1+)'
+        type: choice
+        options: [windows, mac]
+        default: windows
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
@@ -27,4 +32,5 @@ jobs:
       # SYSGA: tag POR PERFIL, senao o build seguinte sobrescreve o .exe do anterior
       upload-tag: ${{ github.ref_name }}-${{ inputs.perfil || 'tecnico' }}
       sysga-perfil: ${{ inputs.perfil || 'tecnico' }}
+      sysga-plataforma: ${{ inputs.plataforma || 'windows' }}
       publish-update-metadata: ${{ github.repository == 'rustdesk/rustdesk' }}

@@ -15,6 +15,11 @@ on:
       sysga-perfil:
         type: string
         default: "tecnico"   # cliente | tecnico
+      # SYSGA 22/12/2026: windows | mac (mac so no perfil tecnico). Separados para que uma
+      # falha/fila do Mac nao obrigue a recompilar (e republicar) o Windows.
+      sysga-plataforma:
+        type: string
+        default: "windows"
     # SYSGA: declarar TODOS os secrets usados, senao o arquivo e invalido (startup_failure).
     secrets:
       ANDROID_SIGNING_KEY:
@@ -151,6 +156,7 @@ jobs:
       use-cache: ${{ !inputs.upload-artifact }}
 
   build-RustDeskTempTopMostWindow:
+    if: ${{ inputs.sysga-plataforma != 'mac' }}
     needs: [validate-update-metadata-keys]
     uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
     strategy:
@@ -170,6 +176,7 @@ jobs:
 
   build-for-windows-flutter:
     name: ${{ matrix.job.target }}
+    if: ${{ inputs.sysga-plataforma != 'mac' }}
     needs: [build-RustDeskTempTopMostWindow, generate-bridge]
     runs-on: ${{ matrix.job.os }}
     strategy:
@@ -583,24 +590,19 @@ jobs:
   # conta de desenvolvedor). So no perfil tecnico: o cliente (cartorio) e Windows.
   build-for-macOS:
     name: ${{ matrix.job.target }}
-    if: ${{ inputs.sysga-perfil == 'tecnico' }}
+    if: ${{ inputs.sysga-perfil == 'tecnico' && inputs.sysga-plataforma == 'mac' }}
     runs-on: ${{ matrix.job.os }}
     needs: [generate-bridge]
     strategy:
       fail-fast: false
       matrix:
         job:
-          - {
-              target: x86_64-apple-darwin,
-              os: macos-26-intel,
-              extra-build-args: "",
-              extra-cargo-features: "",
-              arch: x86_64,
-              vcpkg-triplet: x64-osx,
-            }
+          # SYSGA 22/12/2026: Mac Intel REMOVIDO (Homebrew sem suporte a Intel desde set/2026:
+          # compilou llvm do zero por 4h27 e falhou). Notebook do tecnico e M1.
           - {
               target: aarch64-apple-darwin,
-              os: macos-26,
+              # SYSGA 22/12/2026: macos-15 (macos-26 ficou sem runner livre: "not acquired").
+              os: macos-15,
               extra-build-args: "--screencapturekit",
               extra-cargo-features: ",screencapturekit",
               arch: aarch64,
